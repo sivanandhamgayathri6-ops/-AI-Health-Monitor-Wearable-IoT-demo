@@ -1,0 +1,321 @@
+<!--
+AI-Based Health Monitoring System (Frontend)
+Single-file HTML/CSS/JS for a final-year project demo.
+Features included:
+- Web Bluetooth / Web Serial mock-up for wearable sensor pairing
+- MQTT over WebSockets (Paho MQTT) for IoT integration
+- Local anomaly detection using both a lightweight statistical method (z-score)
+  and an example TensorFlow.js hook for loading a pre-trained model
+- Device registration / "ownership lock" to prevent re-use by another person
+  (demonstrated via a server-check API placeholder)
+- Automatic alert webhook for doctors (placeholder endpoint)
+- UI dashboard and simulated real-time chart (Chart.js)
+
+How to use:
+1. Replace placeholder endpoints (SERVER_API_BASE, MQTT broker ws URL, DOCTOR_ALERT_WEBHOOK)
+   with your real server/MQTT broker/webhook (e.g., Node.js backend + Mosquitto/EMQX or AWS IoT).
+2. If you want on-device ML, export a TensorFlow.js model and set MODEL_URL.
+3. Host on GitHub Pages or any static host and push the repo (create README explaining the backend).
+
+Note: This is a frontend demo. You need a backend to enforce the "device claimed" rule and forward alerts to doctors.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AI Health Monitor — Demo</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/normalize/8.0.1/normalize.min.css">
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8}
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial;margin:0;background:linear-gradient(180deg,#071230 0%,#081425 100%);color:#e6eef6}
+    .wrap{max-width:1100px;margin:32px auto;padding:20px}
+    header{display:flex;align-items:center;gap:18px}
+    .logo{width:56px;height:56px;border-radius:10px;background:linear-gradient(90deg,var(--accent),#7c3aed);display:flex;align-items:center;justify-content:center;font-weight:700}
+    h1{margin:0;font-size:20px}
+    .grid{display:grid;grid-template-columns:1fr 360px;gap:16px;margin-top:16px}
+
+    .card{background:var(--card);padding:14px;border-radius:12px;box-shadow:0 6px 18px rgba(2,6,23,0.5)}
+    .controls{display:flex;flex-direction:column;gap:10px}
+    button{background:linear-gradient(180deg,var(--accent),#0ea5a4);border:0;padding:10px 12px;border-radius:8px;color:#071425;font-weight:600;cursor:pointer}
+    .muted{color:var(--muted);font-size:13px}
+    .small{font-size:13px}
+
+    .stats{display:flex;gap:8px;flex-wrap:wrap}
+    .stat{flex:1;min-width:120px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);padding:10px;border-radius:10px}
+
+    #chart{height:240px}
+    .log{height:180px;overflow:auto;background:#031024;padding:8px;border-radius:8px;font-family:monospace;font-size:12px}
+
+    footer{margin-top:18px;color:var(--muted);font-size:13px}
+
+    .tag{background:#062338;padding:6px 8px;border-radius:8px;font-weight:600}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="logo">AI</div>
+      <div>
+        <h1>AI Health Monitor — Wearable + IoT demo</h1>
+        <div class="muted">Frontend demo: Web Bluetooth / MQTT / TensorFlow.js / Alerts</div>
+      </div>
+    </header>
+
+    <div class="grid">
+      <main>
+        <section class="card">
+          <h2>Device & Data</h2>
+          <div class="controls">
+            <div style="display:flex;gap:8px">
+              <button id="btn-pair">Pair device (Web Bluetooth/Serial)</button>
+              <button id="btn-sim">Simulate Data</button>
+              <button id="btn-connect-mqtt">Connect MQTT</button>
+            </div>
+            <div class="muted small">Device status: <span id="device-status">not paired</span></div>
+            <div style="margin-top:10px">
+              <label class="small muted">Owner name</label>
+              <input id="owner" placeholder="Your name" style="width:100%;padding:8px;border-radius:8px;border:0;background:#041129;color:#e6eef6;margin-top:6px" />
+            </div>
+          </div>
+        </section>
+
+        <section class="card" style="margin-top:12px">
+          <h2>Live Chart</h2>
+          <canvas id="chart"></canvas>
+        </section>
+
+        <section class="card" style="margin-top:12px">
+          <h2>Alerts & Logs</h2>
+          <div class="stats" style="margin-bottom:10px">
+            <div class="stat"><div class="muted small">Latest HR</div><div id="hr-val">—</div></div>
+            <div class="stat"><div class="muted small">Latest SpO₂</div><div id="spo2-val">—</div></div>
+            <div class="stat"><div class="muted small">Anomaly</div><div id="anomaly-val">No</div></div>
+          </div>
+          <div class="log" id="log"></div>
+        </section>
+
+      </main>
+
+      <aside>
+        <section class="card">
+          <h3>Security / Ownership</h3>
+          <p class="muted">To ensure a device isn't reused by someone else, the app claims the device the first time it's paired. The claim is verified with the backend (see README in repo).</p>
+          <button id="btn-claim">Claim this device</button>
+          <div class="muted small" style="margin-top:8px">Claim status: <span id="claim-status">unclaimed</span></div>
+        </section>
+
+        <section class="card" style="margin-top:12px">
+          <h3>Doctor Alerts</h3>
+          <p class="muted small">Configure webhook / FHIR server to receive alerts automatically.</p>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <input id="doctor-endpoint" placeholder="Webhook URL (placeholder)" style="flex:1;padding:8px;border-radius:8px;border:0;background:#041129;color:#e6eef6" />
+            <button id="btn-save-endpoint">Save</button>
+          </div>
+        </section>
+
+        <section class="card" style="margin-top:12px">
+          <h3>Model</h3>
+          <p class="muted small">Uses lightweight z-score detector by default. You can load a TF.js model (autoencoder) for better accuracy.</p>
+          <input id="model-url" placeholder="TFJS model URL (optional)" style="width:100%;padding:8px;border-radius:8px;border:0;background:#041129;color:#e6eef6;margin-top:6px" />
+          <button id="btn-load-model" style="margin-top:8px">Load Model</button>
+        </section>
+
+      </aside>
+    </div>
+
+    <footer>
+      <div class="muted">Tip: Replace placeholder endpoints and run a small Node/Express backend with a device-claim endpoint and MQTT broker. See README in repo for server examples.</div>
+    </footer>
+  </div>
+
+  <!-- External libs -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.3.0/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.1.0/paho-mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.12.0/dist/tf.min.js"></script>
+
+  <script>
+  // ---------- CONFIG (replace with your own server / broker) ----------
+  const SERVER_API_BASE = 'https://example.com/api'; // backend to check/claim device
+  const MQTT_WS = 'wss://test.mosquitto.org:8081'; // broker that supports ws (example)
+  const MQTT_TOPIC = 'ai-health-demo/+/sensor';
+  const DOCTOR_ALERT_WEBHOOK = ''; // will be saved from UI
+  const MODEL_URL = null; // optionally set via UI
+
+  // ---------- Minimal utilities ----------
+  function log(text) {
+    const el = document.getElementById('log');
+    el.innerHTML = new Date().toLocaleTimeString() + ' — ' + text + '\n' + el.innerHTML;
+  }
+
+  function setStatus(id, text){document.getElementById(id).textContent = text}
+
+  // ---------- Chart setup ----------
+  const ctx = document.getElementById('chart');
+  const chart = new Chart(ctx, {
+    type: 'line',
+    data: {labels: [], datasets: [{label:'Heart rate (bpm)', data: [], tension:0.2}]},
+    options:{scales:{x:{display:false},y:{min:30,max:200}}}
+  });
+
+  function pushData(hr, spo2){
+    const now = new Date().toLocaleTimeString();
+    chart.data.labels.push(now);
+    chart.data.datasets[0].data.push(hr);
+    if(chart.data.labels.length>40){chart.data.labels.shift();chart.data.datasets[0].data.shift()}
+    chart.update('none');
+    setStatus('hr-val', hr);
+    setStatus('spo2-val', spo2);
+  }
+
+  // ---------- Simple anomaly detector (z-score) ----------
+  const windowBuf = [];
+  function detectAnomaly(value){
+    windowBuf.push(value);
+    if(windowBuf.length>50) windowBuf.shift();
+    if(windowBuf.length<10) return false;
+    const mean = windowBuf.reduce((a,b)=>a+b,0)/windowBuf.length;
+    const sd = Math.sqrt(windowBuf.reduce((a,b)=>a+(b-mean)*(b-mean),0)/windowBuf.length);
+    const z = sd===0?0:Math.abs((value-mean)/sd);
+    return z>3.0; // configurable threshold
+  }
+
+  // ---------- Optional TensorFlow model hook ----------
+  let tfModel = null;
+  async function loadTFModel(url){
+    try{
+      tfModel = await tf.loadLayersModel(url);
+      log('Loaded TF.js model');
+    }catch(e){
+      log('TF model load failed: '+e.message);
+    }
+  }
+
+  async function runModelInference(sample){
+    if(!tfModel) return false;
+    try{
+      // expects sample: [hr, spo2, ...] normalized in training scale
+      const t = tf.tensor2d([sample]);
+      const out = tfModel.predict(t);
+      // If autoencoder, compute reconstruction error
+      const recon = out.arraySync()[0];
+      const err = sample.reduce((s,v,i)=>s + Math.pow(v-recon[i],2),0);
+      return err > 0.5; // threshold to tune
+    }catch(e){console.error(e);return false}
+  }
+
+  // ---------- Simulated data generator ----------
+  let simInterval = null;
+  document.getElementById('btn-sim').addEventListener('click',()=>{
+    if(simInterval){clearInterval(simInterval);simInterval=null;document.getElementById('btn-sim').textContent='Simulate Data';setStatus('device-status','not paired');log('Stopped simulation');return}
+    document.getElementById('btn-sim').textContent='Stop Sim';setStatus('device-status','simulated');log('Started simulation');
+    simInterval = setInterval(async ()=>{
+      const hr = Math.round(60 + Math.random()*40 + (Math.random()<0.03?40:0));
+      const spo2 = Math.round(95 + Math.random()*3 - (Math.random()<0.02?8:0));
+      handleSensor({hr,spo2,t:new Date().toISOString()});
+    },900);
+  });
+
+  // ---------- Device pairing (Web Bluetooth / Serial demo) ----------
+  let pairedDeviceId = localStorage.getItem('pairedDeviceId') || null;
+  if(pairedDeviceId) setStatus('device-status','paired ('+pairedDeviceId.substring(0,6)+')');
+
+  document.getElementById('btn-pair').addEventListener('click',async ()=>{
+    // For demo we generate a pseudo-device-id. In real world use navigator.bluetooth.requestDevice or serial.
+    const id = 'DEV-' + Math.random().toString(36).slice(2,12).toUpperCase();
+    pairedDeviceId = id;
+    localStorage.setItem('pairedDeviceId', id);
+    setStatus('device-status','paired ('+id.substring(0,6)+')');
+    log('Paired with '+id);
+  });
+
+  // ---------- Device claiming (prevent reuse) ----------
+  document.getElementById('btn-claim').addEventListener('click',async ()=>{
+    if(!pairedDeviceId){alert('Pair a device first');return}
+    const owner = document.getElementById('owner').value || 'Anonymous';
+    setStatus('claim-status','checking...');
+    try{
+      // Placeholder check/claim API. Backend should respond with {status:'ok'|'claimed','owner':...}
+      const res = await fetch(SERVER_API_BASE + '/devices/claim',{
+        method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({deviceId:pairedDeviceId,owner})
+      });
+      const j = await res.json();
+      if(j.status==='ok'){setStatus('claim-status','claimed by you');log('Device claimed successfully');}
+      else if(j.status==='claimed'){setStatus('claim-status','already claimed by '+j.owner);log('Device already claimed by '+j.owner);}
+      else{setStatus('claim-status','error');log('Claim API: '+JSON.stringify(j))}
+    }catch(e){setStatus('claim-status','error');log('Claim failed: '+e.message)}
+  });
+
+  // ---------- MQTT integration (Paho over WebSockets) ----------
+  let mqttClient = null;
+  document.getElementById('btn-connect-mqtt').addEventListener('click',()=>{
+    if(mqttClient){mqttClient.disconnect();mqttClient=null;document.getElementById('btn-connect-mqtt').textContent='Connect MQTT';log('MQTT disconnected');return}
+    const clientId = 'webclient-'+Math.random().toString(36).slice(2,9);
+    mqttClient = new Paho.MQTT.Client(MQTT_WS.replace('wss://','').split('/')[0], Number(location.port||8080), clientId);
+    // If your broker requires path or full ws URL, use Paho.MQTT.Client(host, port, path, clientId)
+    mqttClient.onConnectionLost = (resp)=>{log('MQTT lost: '+resp.errorMessage);document.getElementById('btn-connect-mqtt').textContent='Connect MQTT';}
+    mqttClient.onMessageArrived = (msg)=>{
+      try{const payload=JSON.parse(msg.payloadString);handleSensor(payload);}catch(e){log('MQTT parse error')}
+    };
+    mqttClient.connect({onSuccess:()=>{mqttClient.subscribe('ai-health-demo/'+pairedDeviceId+'/sensor');document.getElementById('btn-connect-mqtt').textContent='Disconnect MQTT';log('MQTT connected');}});
+  });
+
+  // ---------- Sensor data handler ----------
+  async function handleSensor(payload){
+    // payload expected: {hr:number, spo2:number, t:ISO}
+    const hr = Number(payload.hr);
+    const spo2 = Number(payload.spo2);
+    pushData(hr, spo2);
+
+    // Anomaly detection: TF model first, fallback to z-score
+    let isAnom = false;
+    if(tfModel){
+      const normalized = [hr/200, spo2/100]; // match your model preprocessing
+      isAnom = await runModelInference(normalized);
+    }else{
+      isAnom = detectAnomaly(hr) || detectAnomaly(spo2);
+    }
+
+    setStatus('anomaly-val', isAnom ? 'Yes' : 'No');
+    if(isAnom) sendAlert({deviceId:pairedDeviceId,hr,spo2,t:payload.t});
+  }
+
+  // ---------- Alerting doctors (webhook) ----------
+  async function sendAlert(details){
+    log('Anomaly detected — sending alert');
+    // Save endpoint if provided in UI
+    const endpoint = document.getElementById('doctor-endpoint').value || DOCTOR_ALERT_WEBHOOK;
+    if(!endpoint){log('No doctor webhook configured — unable to send');return}
+    try{
+      await fetch(endpoint, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(details)});
+      log('Alert sent to doctor endpoint');
+    }catch(e){log('Alert failed: '+e.message)}
+  }
+
+  // ---------- Model load button ----------
+  document.getElementById('btn-load-model').addEventListener('click',async ()=>{
+    const url = document.getElementById('model-url').value.trim();
+    if(!url){alert('Enter TFJS model URL');return}
+    await loadTFModel(url);
+  });
+
+  // ---------- Save doctor endpoint ----------
+  document.getElementById('btn-save-endpoint').addEventListener('click',()=>{
+    const v = document.getElementById('doctor-endpoint').value.trim();
+    if(v) {localStorage.setItem('doctorEndpoint', v);log('Saved doctor webhook');}
+  });
+  // load saved
+  (function(){const v=localStorage.getItem('doctorEndpoint');if(v)document.getElementById('doctor-endpoint').value=v;})();
+
+  // ---------- On load: optional model URL ----------
+  (function(){const u = localStorage.getItem('tfModelUrl'); if(u) document.getElementById('model-url').value=u;})();
+
+  // ---------- Final note: when you publish to GitHub ----------
+  // In your repo include a small README.md that explains backend endpoints:
+  // POST /api/devices/claim {deviceId, owner} -> {status:'ok'|'claimed', owner:?}
+  // The backend must verify signature or pairing token from device in production. Use HTTPS.
+
+  </script>
+</body>
+</html>
